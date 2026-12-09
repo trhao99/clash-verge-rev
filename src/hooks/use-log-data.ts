@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query'
 import dayjs from 'dayjs'
 import { useEffect, useRef } from 'react'
 import { MihomoWebSocket, type LogLevel } from 'tauri-plugin-mihomo-api'
@@ -13,12 +12,15 @@ const FLUSH_DELAY_MS = 50
 type LogType = ILogItem['type']
 
 const DEFAULT_LOG_TYPES: LogType[] = ['debug', 'info', 'warning', 'error']
+// Shared empty fallback: a fresh [] would give `refresh` a new identity on
+// every render and re-run the snapshot effect while logs stream.
+const EMPTY_LOGS: ILogItem[] = []
 const LOG_LEVEL_FILTERS: Record<LogLevel, LogType[]> = {
-  debug: DEFAULT_LOG_TYPES,
-  info: ['info', 'warning', 'error'],
-  warning: ['warning', 'error'],
-  error: ['error'],
-  silent: [],
+  DEBUG: DEFAULT_LOG_TYPES,
+  INFO: ['info', 'warning', 'error'],
+  WARNING: ['warning', 'error'],
+  ERROR: ['error'],
+  SILENT: [],
 }
 
 const clampLogs = (logs: ILogItem[]): ILogItem[] =>
@@ -36,25 +38,32 @@ const filterLogsByLevel = (
 const appendLogs = (
   current: ILogItem[] | undefined,
   incoming: ILogItem[],
-): ILogItem[] => clampLogs([...(current ?? []), ...incoming])
+): ILogItem[] => {
+  const base = current ?? []
+  const total = base.length + incoming.length
+  if (total <= MAX_LOG_NUM) return base.concat(incoming)
+  const dropFromBase = total - MAX_LOG_NUM
+  if (dropFromBase >= base.length) {
+    return incoming.slice(incoming.length - MAX_LOG_NUM)
+  }
+  return base.slice(dropFromBase).concat(incoming)
+}
 
 export const useLogData = () => {
-  const queryClient = useQueryClient()
   const [clashLog] = useClashLog()
   const enableLog = clashLog.enable
-  const logLevel = clashLog.logLevel
+  const logLevel = clashLog.logLevel.toUpperCase() as LogLevel
   const allowedTypes = LOG_LEVEL_FILTERS[logLevel] ?? DEFAULT_LOG_TYPES
+  const hasLoadedInitialLogsRef = useRef(false)
 
-  const { response, refresh, subscriptionCacheKey } = useMihomoWsSubscription<
-    ILogItem[]
-  >({
-    storageKey: 'mihomo_logs_date',
-    buildSubscriptKey: (date) => (enableLog ? `getClashLog-${date}` : null),
-    fallbackData: [],
+  const { response, refresh, setData } = useMihomoWsSubscription<ILogItem[]>({
+    subscriptionKey: enableLog ? 'getClashLog' : null,
+    fallbackData: EMPTY_LOGS,
     connect: () => MihomoWebSocket.connect_logs(logLevel),
     setupHandlers: ({ next, scheduleReconnect, isMounted }) => {
       let flushTimer: ReturnType<typeof setTimeout> | null = null
       const buffer: ILogItem[] = []
+      let flushTimeStr: string | null = null
 
       const clearFlushTimer = () => {
         if (flushTimer) {
@@ -69,14 +78,14 @@ export const useLogData = () => {
           return
         }
         const pendingLogs = buffer.splice(0, buffer.length)
-        next(null, (current) => appendLogs(current, pendingLogs))
+        flushTimeStr = null
+        next((current) => appendLogs(current, pendingLogs))
         flushTimer = null
       }
 
       return {
         handleMessage: (data) => {
           if (data.startsWith('Websocket error')) {
-            next(data)
             void scheduleReconnect()
             return
           }
@@ -89,7 +98,10 @@ export const useLogData = () => {
             ) {
               return
             }
-            parsed.time = dayjs().format('MM-DD HH:mm:ss')
+            if (flushTimeStr === null) {
+              flushTimeStr = dayjs().format('MM-DD HH:mm:ss')
+            }
+            parsed.time = flushTimeStr
             buffer.push(parsed)
             if (buffer.length > MAX_LOG_NUM) {
               buffer.splice(0, buffer.length - MAX_LOG_NUM)
@@ -97,14 +109,16 @@ export const useLogData = () => {
             if (!flushTimer) {
               flushTimer = setTimeout(flush, FLUSH_DELAY_MS)
             }
-          } catch (error) {
-            next(error)
-          }
+          } catch {}
         },
         async onConnected() {
+          if (hasLoadedInitialLogsRef.current) {
+            return
+          }
           const logs = await getClashLogs()
+          hasLoadedInitialLogsRef.current = true
           if (isMounted()) {
-            next(null, (current) => {
+            next((current) => {
               if (!current || current.length === 0) {
                 return clampLogs(filterLogsByLevel(logs, allowedTypes))
               }
@@ -117,7 +131,7 @@ export const useLogData = () => {
     },
   })
 
-  const previousLogLevelRef = useRef<string | undefined>(undefined)
+  const previousLogLevelRef = useRef<LogLevel | undefined>(logLevel)
 
   useEffect(() => {
     if (!logLevel) {
@@ -130,15 +144,15 @@ export const useLogData = () => {
     }
 
     previousLogLevelRef.current = logLevel
+    hasLoadedInitialLogsRef.current = false
     refresh()
   }, [logLevel, refresh])
 
   const refreshGetClashLog = (clear = false) => {
     if (clear) {
-      if (subscriptionCacheKey) {
-        queryClient.setQueryData<ILogItem[]>([subscriptionCacheKey], [])
-      }
+      setData([])
     } else {
+      hasLoadedInitialLogsRef.current = false
       refresh()
     }
   }

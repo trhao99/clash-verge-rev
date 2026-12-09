@@ -1,52 +1,92 @@
-import { createContext, use } from 'react'
-import {
-  BaseConfig,
-  ProxyProvider,
-  Rule,
-  RuleProvider,
-} from 'tauri-plugin-mihomo-api'
+import { Context, createContext, use, useEffect } from 'react'
+import { BaseConfig, Rule, RuleProvider } from 'tauri-plugin-mihomo-api'
 
-export interface AppDataContextType {
-  proxies: any
-  clashConfig: BaseConfig
+import type { ProxyViewV1 } from '@/types/proxy-view'
+
+export interface ProxiesContextType {
+  proxyView: ProxyViewV1 | undefined
+  isProxyViewPending: boolean
+  isProxyViewError: boolean
+}
+
+export interface RulesContextType {
   rules: Rule[]
+  ruleProviders: Record<string, RuleProvider | undefined>
+}
+
+export interface ClashConfigContextType {
+  clashConfig: BaseConfig | undefined
+  isClashConfigPending: boolean
+}
+
+export interface SystemContextType {
   sysproxy: any
   runningMode?: string
-  uptime: number
-  proxyProviders: Record<string, ProxyProvider>
-  ruleProviders: Record<string, RuleProvider>
+  isRunningModePending: boolean
   systemProxyAddress: string
+}
+
+export interface CoreDataStatusContextType {
   isCoreDataPending: boolean
-
-  refreshProxy: () => Promise<any>
-  refreshClashConfig: () => Promise<any>
-  refreshRules: () => Promise<any>
-  refreshSysproxy: () => Promise<any>
-  refreshProxyProviders: () => Promise<any>
-  refreshRuleProviders: () => Promise<any>
-  refreshAll: () => Promise<any>
 }
 
-export interface ConnectionWithSpeed extends IConnectionsItem {
-  curUpload: number
-  curDownload: number
+export interface RefreshersContextType {
+  refreshProxy: () => Promise<unknown>
+  refreshClashConfig: () => Promise<unknown>
+  refreshRules: () => Promise<unknown>
+  refreshSysproxy: () => Promise<unknown>
+  refreshRuleProviders: () => Promise<unknown>
+  refreshAll: () => Promise<unknown>
 }
 
-export interface ConnectionSpeedData {
-  id: string
-  upload: number
-  download: number
-  timestamp: number
+export const ProxiesContext = createContext<
+  (ProxiesContextType & { registerConsumer: () => () => void }) | null
+>(null)
+export const RulesContext = createContext<RulesContextType | null>(null)
+export const ClashConfigContext = createContext<ClashConfigContextType | null>(
+  null,
+)
+export const SystemContext = createContext<SystemContextType | null>(null)
+export const CoreDataStatusContext =
+  createContext<CoreDataStatusContextType | null>(null)
+export const RefreshersContext = createContext<RefreshersContextType | null>(
+  null,
+)
+
+const useCtx = <T>(ctx: Context<T | null>, hookName: string): T => {
+  const v = use(ctx)
+  if (!v) throw new Error(`${hookName} must be used within AppDataProvider`)
+  return v
 }
 
-export const AppDataContext = createContext<AppDataContextType | null>(null)
+export const useProxiesData = (active = true): ProxiesContextType => {
+  const data = useCtx(ProxiesContext, 'useProxiesData')
+  const { registerConsumer } = data
 
-export const useAppData = () => {
-  const context = use(AppDataContext)
+  useEffect(() => {
+    if (active) return registerConsumer()
+  }, [active, registerConsumer])
 
-  if (!context) {
-    throw new Error('useAppData must be used within AppDataProvider')
+  return data
+}
+
+export const useRulesData = () => {
+  const { rules, ruleProviders } = useCtx(RulesContext, 'useRulesData')
+
+  return {
+    rules,
+    ruleProviders: ruleProviders as Record<string, RuleProvider>,
   }
-
-  return context
 }
+
+export const useClashConfigData = (): ClashConfigContextType =>
+  useCtx(ClashConfigContext, 'useClashConfigData')
+
+export const useSystemData = (): SystemContextType =>
+  useCtx(SystemContext, 'useSystemData')
+
+export const useAppRefreshers = (): RefreshersContextType =>
+  useCtx(RefreshersContext, 'useAppRefreshers')
+
+export const useCoreDataStatus = (): CoreDataStatusContextType =>
+  useCtx(CoreDataStatusContext, 'useCoreDataStatus')

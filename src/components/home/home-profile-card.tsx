@@ -24,9 +24,12 @@ import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 
-import { useAppData } from '@/providers/app-data-context'
-import { openWebUrl, updateProfile } from '@/services/cmds'
+import { useAppRefreshers } from '@/providers/app-data-context'
+import { updateProfile } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
+import { isValidUrl } from '@/utils/network'
+import { openExternalUrl } from '@/utils/open-external-url'
 import parseTraffic from '@/utils/parse-traffic'
 
 import { EnhancedCard } from './enhanced-card'
@@ -40,7 +43,7 @@ const round = keyframes`
 // 辅助函数解析URL和过期时间
 const parseUrl = (url?: string) => {
   if (!url) return '-'
-  if (url.startsWith('http')) return new URL(url).host
+  if (isValidUrl(url)) return new URL(url).host
   return 'local'
 }
 
@@ -49,26 +52,11 @@ const parseExpire = (expire?: number) => {
   return dayjs(expire * 1000).format('YYYY-MM-DD')
 }
 
-// 使用类型定义，而不是导入
-interface ProfileExtra {
-  upload: number
-  download: number
-  total: number
-  expire: number
+const openProfileHome = (url: string) => {
+  void openExternalUrl(url).catch(showNotice.error)
 }
 
-interface ProfileItem {
-  uid: string
-  type?: 'local' | 'remote' | 'merge' | 'script'
-  name?: string
-  desc?: string
-  file?: string
-  url?: string
-  updated?: number
-  extra?: ProfileExtra
-  home?: string
-  option?: any
-}
+type ProfileItem = IProfileItem
 
 interface HomeProfileCardProps {
   current: ProfileItem | null | undefined
@@ -103,7 +91,7 @@ const ProfileDetails = ({
     <Box>
       <Stack spacing={2}>
         {current.url && (
-          <Stack direction="row" alignItems="center" spacing={1}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <DnsOutlined fontSize="small" color="action" />
             <Typography
               variant="body2"
@@ -115,14 +103,14 @@ const ProfileDetails = ({
               {current.home ? (
                 <Link
                   component="button"
-                  fontWeight="medium"
-                  onClick={() => current.home && openWebUrl(current.home)}
+                  onClick={() => current.home && openProfileHome(current.home)}
                   sx={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     minWidth: 0,
                     maxWidth: 'calc(100% - 40px)',
                     ml: 0.5,
+                    fontWeight: 'medium',
                   }}
                   title={parseUrl(current.url)}
                 >
@@ -151,7 +139,6 @@ const ProfileDetails = ({
               ) : (
                 <Typography
                   component="span"
-                  fontWeight="medium"
                   sx={{
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -159,6 +146,7 @@ const ProfileDetails = ({
                     minWidth: 0,
                     flex: 1,
                     ml: 0.5,
+                    fontWeight: 'medium',
                   }}
                   title={parseUrl(current.url)}
                 >
@@ -170,7 +158,7 @@ const ProfileDetails = ({
         )}
 
         {current.updated && (
-          <Stack direction="row" alignItems="center" spacing={1}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <UpdateOutlined
               fontSize="small"
               color="action"
@@ -187,7 +175,7 @@ const ProfileDetails = ({
               onClick={onUpdateProfile}
             >
               {t('shared.labels.updateTime')}:{' '}
-              <Box component="span" fontWeight="medium">
+              <Box component="span" sx={{ fontWeight: 'medium' }}>
                 {dayjs(current.updated * 1000).format('YYYY-MM-DD HH:mm')}
               </Box>
             </Typography>
@@ -196,11 +184,11 @@ const ProfileDetails = ({
 
         {current.extra && (
           <>
-            <Stack direction="row" alignItems="center" spacing={1}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
               <SpeedOutlined fontSize="small" color="action" />
               <Typography variant="body2" color="text.secondary">
                 {t('shared.labels.usedTotal')}:{' '}
-                <Box component="span" fontWeight="medium">
+                <Box component="span" sx={{ fontWeight: 'medium' }}>
                   {parseTraffic(usedTraffic)} /{' '}
                   {parseTraffic(current.extra.total)}
                 </Box>
@@ -208,11 +196,11 @@ const ProfileDetails = ({
             </Stack>
 
             {current.extra.expire > 0 && (
-              <Stack direction="row" alignItems="center" spacing={1}>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                 <EventOutlined fontSize="small" color="action" />
                 <Typography variant="body2" color="text.secondary">
                   {t('shared.labels.expireTime')}:{' '}
-                  <Box component="span" fontWeight="medium">
+                  <Box component="span" sx={{ fontWeight: 'medium' }}>
                     {parseExpire(current.extra.expire)}
                   </Box>
                 </Typography>
@@ -281,7 +269,7 @@ export const HomeProfileCard = ({
 }: HomeProfileCardProps) => {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { refreshAll } = useAppData()
+  const { refreshAll } = useAppRefreshers()
 
   // 更新当前订阅
   const [updating, setUpdating] = useState(false)
@@ -291,7 +279,13 @@ export const HomeProfileCard = ({
 
     setUpdating(true)
     try {
-      await updateProfile(current.uid, current.option)
+      await mutate(
+        () => updateProfile(current.uid!, current.option ?? undefined),
+        {
+          id: `update-profile:${current.uid}`,
+          errorNotice: false,
+        },
+      )
       onProfileUpdated?.()
 
       // 刷新首页数据
@@ -318,9 +312,7 @@ export const HomeProfileCard = ({
       <Link
         component="button"
         variant="h6"
-        fontWeight="medium"
-        fontSize={18}
-        onClick={() => current.home && openWebUrl(current.home)}
+        onClick={() => current.home && openProfileHome(current.home)}
         sx={{
           color: 'inherit',
           textDecoration: 'none',
@@ -328,6 +320,8 @@ export const HomeProfileCard = ({
           alignItems: 'center',
           minWidth: 0,
           maxWidth: '100%',
+          fontWeight: 'medium',
+          fontSize: 18,
           '& > span': {
             overflow: 'hidden',
             textOverflow: 'ellipsis',
@@ -335,7 +329,7 @@ export const HomeProfileCard = ({
             flex: 1,
           },
         }}
-        title={current.name}
+        title={current.name!}
       >
         <span>{current.name}</span>
         <LaunchOutlined

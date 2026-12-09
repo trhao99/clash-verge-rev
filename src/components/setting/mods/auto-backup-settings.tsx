@@ -133,8 +133,16 @@ export function AutoBackupSettings() {
 
   return (
     <Fragment>
-      <ListItem divider disableGutters>
-        <Stack direction="row" alignItems="center" spacing={1} width="100%">
+      <ListItem
+        data-setting-target="settings.modals.backup.auto.scheduleLabel"
+        divider
+        disableGutters
+      >
+        <Stack
+          direction="row"
+          spacing={1}
+          sx={{ alignItems: 'center', width: '100%' }}
+        >
           <ListItemText
             primary={t('settings.modals.backup.auto.scheduleLabel')}
             secondary={t('settings.modals.backup.auto.scheduleHelper')}
@@ -148,8 +156,16 @@ export function AutoBackupSettings() {
         </Stack>
       </ListItem>
 
-      <ListItem divider disableGutters>
-        <Stack direction="row" alignItems="center" spacing={2} width="100%">
+      <ListItem
+        data-setting-target="settings.modals.backup.auto.intervalLabel"
+        divider
+        disableGutters
+      >
+        <Stack
+          direction="row"
+          spacing={2}
+          sx={{ alignItems: 'center', width: '100%' }}
+        >
           <ListItemText
             primary={t('settings.modals.backup.auto.intervalLabel')}
           />
@@ -186,8 +202,16 @@ export function AutoBackupSettings() {
         </Stack>
       </ListItem>
 
-      <ListItem divider disableGutters>
-        <Stack direction="row" alignItems="center" spacing={1} width="100%">
+      <ListItem
+        data-setting-target="settings.modals.backup.auto.changeLabel"
+        divider
+        disableGutters
+      >
+        <Stack
+          direction="row"
+          spacing={1}
+          sx={{ alignItems: 'center', width: '100%' }}
+        >
           <ListItemText
             primary={t('settings.modals.backup.auto.changeLabel')}
             secondary={t('settings.modals.backup.auto.changeHelper')}

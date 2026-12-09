@@ -49,7 +49,11 @@ export const WebUIItem = (props: Props) => {
   if (editing || onlyEdit) {
     return (
       <>
-        <Stack spacing={0.75} direction="row" mt={1} mb={1} alignItems="center">
+        <Stack
+          spacing={0.75}
+          direction="row"
+          sx={{ mt: 1, mb: 1, alignItems: 'center' }}
+        >
           <TextField
             autoComplete="new-password"
             fullWidth
@@ -105,13 +109,17 @@ export const WebUIItem = (props: Props) => {
 
   return (
     <>
-      <Stack spacing={0.75} direction="row" alignItems="center" mt={1} mb={1}>
+      <Stack
+        spacing={0.75}
+        direction="row"
+        sx={{ alignItems: 'center', mt: 1, mb: 1 }}
+      >
         <Typography
           component="div"
-          width="100%"
           title={value}
           color={value ? 'text.primary' : 'text.secondary'}
           sx={({ palette }) => ({
+            width: '100%',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             '> .placeholder': {
@@ -123,6 +131,7 @@ export const WebUIItem = (props: Props) => {
         </Typography>
         <IconButton
           size="small"
+          data-setting-target="web-ui-open"
           title={t('settings.modals.webUI.actions.openUrl')}
           color="inherit"
           onClick={() => onOpenUrl?.(value)}
@@ -131,6 +140,7 @@ export const WebUIItem = (props: Props) => {
         </IconButton>
         <IconButton
           size="small"
+          data-setting-target="web-ui-edit"
           title={t('shared.actions.edit')}
           color="inherit"
           onClick={() => {
@@ -142,6 +152,7 @@ export const WebUIItem = (props: Props) => {
         </IconButton>
         <IconButton
           size="small"
+          data-setting-target="web-ui-delete"
           title={t('shared.actions.delete')}
           color="inherit"
           onClick={onDelete}

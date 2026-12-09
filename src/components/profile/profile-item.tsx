@@ -1,70 +1,113 @@
-import { useSortable } from '@dnd-kit/sortable'
-import { CSS } from '@dnd-kit/utilities'
+import { useSortable } from '@dnd-kit/react/sortable'
 import {
-  RefreshRounded,
-  DragIndicatorRounded,
-  CheckBoxRounded,
   CheckBoxOutlineBlankRounded,
+  CheckBoxRounded,
+  DragIndicatorRounded,
+  RefreshRounded,
 } from '@mui/icons-material'
 import {
   Box,
-  Typography,
-  LinearProgress,
+  CircularProgress,
   IconButton,
   keyframes,
-  MenuItem,
+  LinearProgress,
   Menu,
-  CircularProgress,
+  MenuItem,
+  Typography,
 } from '@mui/material'
-import { open } from '@tauri-apps/plugin-shell'
 import { useLockFn } from 'ahooks'
 import dayjs from 'dayjs'
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useReducer,
+  useRef,
+  useState,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { ConfirmViewer } from '@/components/profile/confirm-viewer'
+import { BaseDialog } from '@/components/base'
 import { EditorViewer } from '@/components/profile/editor-viewer'
 import { GroupsEditorViewer } from '@/components/profile/groups-editor-viewer'
 import { RulesEditorViewer } from '@/components/profile/rules-editor-viewer'
 import { useEditorDocument } from '@/hooks/use-editor-document'
 import {
-  viewProfile,
-  readProfileFile,
-  updateProfile,
-  saveProfileFile,
   getNextUpdateTime,
+  readProfileFile,
+  saveProfileFile,
+  updateProfile,
+  viewProfile,
 } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
-import { useLoadingCache, useSetLoadingCache } from '@/services/states'
+import {
+  useProfileLoadingCache,
+  useSetProfileLoading,
+} from '@/store/app-store-context'
 import type { TranslationKey } from '@/types/generated/i18n-keys'
 import { debugLog } from '@/utils/debug'
+import { isValidUrl } from '@/utils/network'
+import { openExternalUrl } from '@/utils/open-external-url'
 import parseTraffic from '@/utils/parse-traffic'
 
+import { EnhanceHint } from './enhance-hint'
 import { ProfileBox } from './profile-box'
 import { ProxiesEditorViewer } from './proxies-editor-viewer'
+import { QrViewer } from './qr-viewer'
 const round = keyframes`
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 `
 
-interface Props {
+type ContextMenuItem = {
+  label: string
+  handler: () => void
+  disabled: boolean
+}
+
+const menuLabels: Record<string, TranslationKey> = {
+  home: 'profiles.components.menu.home',
+  select: 'profiles.components.menu.select',
+  shareQrCode: 'profiles.components.menu.shareQrCode',
+  editInfo: 'profiles.components.menu.editInfo',
+  editFile: 'profiles.components.menu.editFile',
+  editRules: 'profiles.components.menu.editRules',
+  editProxies: 'profiles.components.menu.editProxies',
+  editGroups: 'profiles.components.menu.editGroups',
+  extendConfig: 'profiles.components.menu.extendConfig',
+  extendScript: 'profiles.components.menu.extendScript',
+  openFile: 'profiles.components.menu.openFile',
+  update: 'profiles.components.menu.update',
+  updateViaProxy: 'profiles.components.menu.updateViaProxy',
+  delete: 'shared.actions.delete',
+} as const
+
+const EMPTY_CONTEXT_MENU: ContextMenuItem[] = []
+
+export interface ProfileItemProps {
   id: string
+  index: number
   selected: boolean
   activating: boolean
   itemData: IProfileItem
   mutateProfiles: () => Promise<void>
-  onSelect: (force: boolean) => void
-  onEdit: () => void
-  onSave?: (prev?: string, curr?: string) => void
-  onDelete: () => void
+  onSelect: (uid: string, force: boolean) => void
+  onEdit: (item: IProfileItem) => void
+  onSave?: (uid: string, prev?: string, curr?: string) => void
+  onDelete: (uid: string) => void
   batchMode?: boolean
   isSelected?: boolean
-  onSelectionChange?: () => void
+  onSelectionChange?: (uid: string) => void
+  timerUpdateRevision: number
+  completedUpdateRevision: number
 }
 
-export const ProfileItem = (props: Props) => {
+const ProfileItemBase = (props: ProfileItemProps) => {
   const {
     id,
+    index,
     selected,
     activating,
     itemData,
@@ -76,102 +119,105 @@ export const ProfileItem = (props: Props) => {
     batchMode,
     isSelected,
     onSelectionChange,
+    timerUpdateRevision,
+    completedUpdateRevision,
   } = props
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({
+
+  const [element, setElement] = useState<Element | null>(null)
+  const handleRef = useRef<HTMLButtonElement | null>(null)
+  useSortable({
     id,
+    index,
+    element,
+    handle: handleRef,
   })
 
   const { t } = useTranslation()
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
   const [position, setPosition] = useState({ left: 0, top: 0 })
-  const loadingCache = useLoadingCache()
-  const setLoadingCache = useSetLoadingCache()
+  const loadingCache = useProfileLoadingCache()
+  const setProfileLoading = useSetProfileLoading()
 
-  // 新增状态：是否显示下次更新时间
   const [showNextUpdate, setShowNextUpdate] = useState(false)
-  const showNextUpdateRef = useRef(false)
   const [nextUpdateTime, setNextUpdateTime] = useState('')
   const refreshTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
+  const setLoading = useCallback(
+    (loading: boolean) => {
+      setProfileLoading([itemData.uid!], loading)
+    },
+    [itemData.uid, setProfileLoading],
+  )
 
   const { uid, name = 'Profile', extra, updated = 0, option } = itemData
 
-  // 获取下次更新时间的函数
-  const fetchNextUpdateTime = useLockFn(async (forceRefresh = false) => {
-    if (
-      itemData.option?.update_interval &&
-      itemData.option.update_interval > 0
-    ) {
-      try {
-        debugLog(`尝试获取配置 ${itemData.uid} 的下次更新时间`)
+  const fetchNextUpdateTimeCallback = useCallback(
+    async (forceRefresh = false) => {
+      if (
+        itemData.option?.update_interval &&
+        itemData.option.update_interval > 0
+      ) {
+        try {
+          debugLog(`尝试获取配置 ${itemData.uid} 的下次更新时间`)
 
-        // 如果需要强制刷新，先触发Timer.refresh()
-        if (forceRefresh) {
-          // 这里可以通过一个新的API来触发刷新，但目前我们依赖patch_profile中的刷新
-          debugLog(`强制刷新定时器任务`)
-        }
+          if (forceRefresh) {
+            debugLog(`强制刷新定时器任务`)
+          }
 
-        const nextUpdate = await getNextUpdateTime(itemData.uid)
-        debugLog(`获取到下次更新时间结果:`, nextUpdate)
+          const nextUpdate = await getNextUpdateTime(itemData.uid!)
+          debugLog(`获取到下次更新时间结果:`, nextUpdate)
 
-        if (nextUpdate) {
-          const nextUpdateDate = dayjs(nextUpdate * 1000)
-          const now = dayjs()
+          if (nextUpdate) {
+            const nextUpdateDate = dayjs(nextUpdate * 1000)
+            const now = dayjs()
 
-          // 如果已经过期，显示"更新失败"
-          if (nextUpdateDate.isBefore(now)) {
-            setNextUpdateTime(
-              t('profiles.components.profileItem.status.lastUpdateFailed'),
-            )
-          } else {
-            // 否则显示剩余时间
-            const diffMinutes = nextUpdateDate.diff(now, 'minute')
+            if (nextUpdateDate.isBefore(now)) {
+              setNextUpdateTime(
+                t('profiles.components.profileItem.status.lastUpdateFailed'),
+              )
+            } else {
+              const diffMinutes = nextUpdateDate.diff(now, 'minute')
 
-            if (diffMinutes < 60) {
-              if (diffMinutes <= 0) {
-                setNextUpdateTime(
-                  `${t('profiles.components.profileItem.status.nextUp')} <1m`,
-                )
+              if (diffMinutes < 60) {
+                if (diffMinutes <= 0) {
+                  setNextUpdateTime(
+                    `${t('profiles.components.profileItem.status.nextUp')} <1m`,
+                  )
+                } else {
+                  setNextUpdateTime(
+                    `${t('profiles.components.profileItem.status.nextUp')} ${diffMinutes}m`,
+                  )
+                }
               } else {
+                const hours = Math.floor(diffMinutes / 60)
+                const mins = diffMinutes % 60
                 setNextUpdateTime(
-                  `${t('profiles.components.profileItem.status.nextUp')} ${diffMinutes}m`,
+                  `${t('profiles.components.profileItem.status.nextUp')} ${hours}h ${mins}m`,
                 )
               }
-            } else {
-              const hours = Math.floor(diffMinutes / 60)
-              const mins = diffMinutes % 60
-              setNextUpdateTime(
-                `${t('profiles.components.profileItem.status.nextUp')} ${hours}h ${mins}m`,
-              )
             }
+          } else {
+            debugLog(`返回的下次更新时间为空`)
+            setNextUpdateTime(
+              t('profiles.components.profileItem.status.noSchedule'),
+            )
           }
-        } else {
-          debugLog(`返回的下次更新时间为空`)
-          setNextUpdateTime(
-            t('profiles.components.profileItem.status.noSchedule'),
-          )
+        } catch (err) {
+          console.error(`获取下次更新时间出错:`, err)
+          setNextUpdateTime(t('profiles.components.profileItem.status.unknown'))
         }
-      } catch (err) {
-        console.error(`获取下次更新时间出错:`, err)
-        setNextUpdateTime(t('profiles.components.profileItem.status.unknown'))
+      } else {
+        debugLog(`该配置未设置更新间隔或间隔为0`)
+        setNextUpdateTime(
+          t('profiles.components.profileItem.status.autoUpdateDisabled'),
+        )
       }
-    } else {
-      debugLog(`该配置未设置更新间隔或间隔为0`)
-      setNextUpdateTime(
-        t('profiles.components.profileItem.status.autoUpdateDisabled'),
-      )
-    }
-  })
+    },
+    [itemData.option?.update_interval, itemData.uid, t],
+  )
+  const fetchNextUpdateTime = useLockFn(fetchNextUpdateTimeCallback)
 
-  // 切换显示模式的函数
   const toggleUpdateTimeDisplay = (e: React.MouseEvent) => {
     e.stopPropagation()
 
@@ -183,11 +229,6 @@ export const ProfileItem = (props: Props) => {
   }
 
   useEffect(() => {
-    showNextUpdateRef.current = showNextUpdate
-  }, [showNextUpdate])
-
-  // 当组件加载或更新间隔变化时更新下次更新时间
-  useEffect(() => {
     if (showNextUpdate) {
       fetchNextUpdateTime()
     }
@@ -198,46 +239,36 @@ export const ProfileItem = (props: Props) => {
     updated,
   ])
 
-  // 订阅定时器更新事件
+  const isNextUpdateShown = useEffectEvent(() => showNextUpdate)
+
   useEffect(() => {
-    // 处理定时器更新事件 - 这个事件专门用于通知定时器变更
-    const handleTimerUpdate = (event: Event) => {
-      const source = event as CustomEvent<string> & { payload?: string }
-      const updatedUid = source.detail ?? source.payload
+    if (timerUpdateRevision === 0 || !isNextUpdateShown()) return
 
-      // 只有当更新的是当前配置时才刷新显示
-      if (updatedUid === itemData.uid && showNextUpdateRef.current) {
-        debugLog(`收到定时器更新事件: uid=${updatedUid}`)
-        if (refreshTimeoutRef.current !== undefined) {
-          clearTimeout(refreshTimeoutRef.current)
-        }
-        refreshTimeoutRef.current = window.setTimeout(() => {
-          fetchNextUpdateTime(true)
-        }, 1000)
-      }
+    if (refreshTimeoutRef.current !== undefined) {
+      clearTimeout(refreshTimeoutRef.current)
     }
-
-    // 只注册定时器更新事件监听
-    window.addEventListener('verge://timer-updated', handleTimerUpdate)
+    refreshTimeoutRef.current = window.setTimeout(() => {
+      fetchNextUpdateTime(true)
+    }, 1000)
 
     return () => {
       if (refreshTimeoutRef.current !== undefined) {
         clearTimeout(refreshTimeoutRef.current)
       }
-      // 清理事件监听
-      window.removeEventListener('verge://timer-updated', handleTimerUpdate)
     }
-  }, [fetchNextUpdateTime, itemData.uid])
+  }, [fetchNextUpdateTime, timerUpdateRevision])
 
-  // local file mode
-  // remote file mode
-  // remote file mode
+  useEffect(() => {
+    if (completedUpdateRevision === 0 || !isNextUpdateShown()) return
+    fetchNextUpdateTime()
+  }, [completedUpdateRevision, fetchNextUpdateTime])
+
   const hasUrl = !!itemData.url
   const hasExtra = !!extra // only subscription url has extra info
   const hasHome = !!itemData.home // only subscription url has home page
 
   const { upload = 0, download = 0, total = 0 } = extra ?? {}
-  const from = parseUrl(itemData.url)
+  const from = parseUrl(itemData.url!)
   const description = itemData.desc
   const expire = parseExpire(extra?.expire)
   const progress = Math.min(
@@ -245,9 +276,8 @@ export const ProfileItem = (props: Props) => {
     100,
   )
 
-  const loading = loadingCache[itemData.uid] ?? false
+  const loading = loadingCache.has(itemData.uid!)
 
-  // interval update fromNow field
   const [, forceRefresh] = useReducer((value: number) => value + 1, 0)
   useEffect(() => {
     if (!hasUrl) return
@@ -256,8 +286,7 @@ export const ProfileItem = (props: Props) => {
 
     const handler = () => {
       const now = Date.now()
-      const lastUpdate = updated * 1000
-      // 大于一天的不管
+      const lastUpdate = updated! * 1000
       if (now - lastUpdate >= 24 * 36e5) return
 
       const wait = now - lastUpdate >= 36e5 ? 30e5 : 5e4
@@ -285,8 +314,9 @@ export const ProfileItem = (props: Props) => {
   const [mergeOpen, setMergeOpen] = useState(false)
   const [scriptOpen, setScriptOpen] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [qrOpen, setQrOpen] = useState(false)
 
-  const loadProfileDocument = useCallback(() => readProfileFile(uid), [uid])
+  const loadProfileDocument = useCallback(() => readProfileFile(uid!), [uid])
   const loadMergeDocument = useCallback(
     () => readProfileFile(option?.merge ?? ''),
     [option?.merge],
@@ -311,12 +341,18 @@ export const ProfileItem = (props: Props) => {
 
   const onOpenHome = () => {
     setAnchorEl(null)
-    open(itemData.home ?? '')
+    if (!itemData.home) return
+    void openExternalUrl(itemData.home).catch(showNotice.error)
   }
 
   const onEditInfo = () => {
     setAnchorEl(null)
-    onEdit()
+    onEdit(itemData)
+  }
+
+  const onShareQrCode = () => {
+    setAnchorEl(null)
+    setQrOpen(true)
   }
 
   const onEditFile = () => {
@@ -351,13 +387,16 @@ export const ProfileItem = (props: Props) => {
 
   const onForceSelect = () => {
     setAnchorEl(null)
-    onSelect(true)
+    onSelect(id, true)
   }
 
   const onOpenFile = useLockFn(async () => {
     setAnchorEl(null)
     try {
-      await viewProfile(itemData.uid)
+      await mutate(() => viewProfile(itemData.uid!), {
+        id: 'view-profile',
+        errorNotice: false,
+      })
     } catch (err) {
       showNotice.error(err)
     }
@@ -368,9 +407,8 @@ export const ProfileItem = (props: Props) => {
   /// 2 至少使用一个代理，根据订阅，如果没订阅，默认使用系统代理
   const onUpdate = useLockFn(async (type: 0 | 1 | 2): Promise<void> => {
     setAnchorEl(null)
-    setLoadingCache((cache) => ({ ...cache, [itemData.uid]: true }))
+    setLoading(true)
 
-    // 根据类型设置初始更新选项
     const option: Partial<IProfileOption> = {}
     if (type === 0) {
       option.with_proxy = false
@@ -386,185 +424,171 @@ export const ProfileItem = (props: Props) => {
     }
 
     try {
-      // 调用后端更新（后端会自动处理回退逻辑）
       const payload = Object.keys(option).length > 0 ? option : undefined
-      await updateProfile(itemData.uid, payload)
+      await mutate(() => updateProfile(itemData.uid!, payload), {
+        id: `update-profile:${itemData.uid}`,
+        errorNotice: false,
+      })
 
-      // 更新成功，刷新列表
       void mutateProfiles()
     } catch {
-      // 更新完全失败（包括后端的回退尝试）
-      // 不需要做处理，后端会通过事件通知系统发送错误
     } finally {
-      setLoadingCache((cache) => ({ ...cache, [itemData.uid]: false }))
+      setLoading(false)
     }
   })
 
-  type ContextMenuItem = {
-    label: string
-    handler: () => void
-    disabled: boolean
-  }
-
-  const menuLabels: Record<string, TranslationKey> = {
-    home: 'profiles.components.menu.home',
-    select: 'profiles.components.menu.select',
-    editInfo: 'profiles.components.menu.editInfo',
-    editFile: 'profiles.components.menu.editFile',
-    editRules: 'profiles.components.menu.editRules',
-    editProxies: 'profiles.components.menu.editProxies',
-    editGroups: 'profiles.components.menu.editGroups',
-    extendConfig: 'profiles.components.menu.extendConfig',
-    extendScript: 'profiles.components.menu.extendScript',
-    openFile: 'profiles.components.menu.openFile',
-    update: 'profiles.components.menu.update',
-    updateViaProxy: 'profiles.components.menu.updateViaProxy',
-    delete: 'shared.actions.delete',
-  } as const
-
-  const urlModeMenu: ContextMenuItem[] = [
-    ...(hasHome
-      ? [
-          {
-            label: menuLabels.home,
-            handler: onOpenHome,
-            disabled: false,
-          } satisfies ContextMenuItem,
-        ]
-      : []),
-    {
-      label: menuLabels.select,
-      handler: onForceSelect,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editInfo,
-      handler: onEditInfo,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editFile,
-      handler: onEditFile,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editRules,
-      handler: onEditRules,
-      disabled: !option?.rules,
-    },
-    {
-      label: menuLabels.editProxies,
-      handler: onEditProxies,
-      disabled: !option?.proxies,
-    },
-    {
-      label: menuLabels.editGroups,
-      handler: onEditGroups,
-      disabled: !option?.groups,
-    },
-    {
-      label: menuLabels.extendConfig,
-      handler: onEditMerge,
-      disabled: !option?.merge,
-    },
-    {
-      label: menuLabels.extendScript,
-      handler: onEditScript,
-      disabled: !option?.script,
-    },
-    {
-      label: menuLabels.openFile,
-      handler: onOpenFile,
-      disabled: false,
-    },
-    {
-      label: menuLabels.update,
-      handler: () => onUpdate(0),
-      disabled: false,
-    },
-    {
-      label: menuLabels.updateViaProxy,
-      handler: () => onUpdate(2),
-      disabled: false,
-    },
-    {
-      label: menuLabels.delete,
-      handler: () => {
-        setAnchorEl(null)
-        if (batchMode) {
-          // If in batch mode, just toggle selection instead of showing delete confirmation
-          if (onSelectionChange) {
-            onSelectionChange()
-          }
-        } else {
-          setConfirmOpen(true)
-        }
-      },
-      disabled: false,
-    },
-  ]
-  const fileModeMenu: ContextMenuItem[] = [
-    {
-      label: menuLabels.select,
-      handler: onForceSelect,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editInfo,
-      handler: onEditInfo,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editFile,
-      handler: onEditFile,
-      disabled: false,
-    },
-    {
-      label: menuLabels.editRules,
-      handler: onEditRules,
-      disabled: !option?.rules,
-    },
-    {
-      label: menuLabels.editProxies,
-      handler: onEditProxies,
-      disabled: !option?.proxies,
-    },
-    {
-      label: menuLabels.editGroups,
-      handler: onEditGroups,
-      disabled: !option?.groups,
-    },
-    {
-      label: menuLabels.extendConfig,
-      handler: onEditMerge,
-      disabled: !option?.merge,
-    },
-    {
-      label: menuLabels.extendScript,
-      handler: onEditScript,
-      disabled: !option?.script,
-    },
-    {
-      label: menuLabels.openFile,
-      handler: onOpenFile,
-      disabled: false,
-    },
-    {
-      label: menuLabels.delete,
-      handler: () => {
-        setAnchorEl(null)
-        if (batchMode) {
-          // If in batch mode, just toggle selection instead of showing delete confirmation
-          if (onSelectionChange) {
-            onSelectionChange()
-          }
-        } else {
-          setConfirmOpen(true)
-        }
-      },
-      disabled: false,
-    },
-  ]
+  // The context menu is closed on almost every render; building its items
+  // only while open keeps the idle path allocation-free.
+  const menuItems: ContextMenuItem[] =
+    anchorEl === null
+      ? EMPTY_CONTEXT_MENU
+      : hasUrl
+        ? [
+            ...(hasHome
+              ? [
+                  {
+                    label: menuLabels.home,
+                    handler: onOpenHome,
+                    disabled: false,
+                  } satisfies ContextMenuItem,
+                ]
+              : []),
+            {
+              label: menuLabels.select,
+              handler: onForceSelect,
+              disabled: false,
+            },
+            {
+              label: menuLabels.shareQrCode,
+              handler: onShareQrCode,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editInfo,
+              handler: onEditInfo,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editFile,
+              handler: onEditFile,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editRules,
+              handler: onEditRules,
+              disabled: !option?.rules,
+            },
+            {
+              label: menuLabels.editProxies,
+              handler: onEditProxies,
+              disabled: !option?.proxies,
+            },
+            {
+              label: menuLabels.editGroups,
+              handler: onEditGroups,
+              disabled: !option?.groups,
+            },
+            {
+              label: menuLabels.extendConfig,
+              handler: onEditMerge,
+              disabled: !option?.merge,
+            },
+            {
+              label: menuLabels.extendScript,
+              handler: onEditScript,
+              disabled: !option?.script,
+            },
+            {
+              label: menuLabels.openFile,
+              handler: onOpenFile,
+              disabled: false,
+            },
+            {
+              label: menuLabels.update,
+              handler: () => onUpdate(0),
+              disabled: false,
+            },
+            {
+              label: menuLabels.updateViaProxy,
+              handler: () => onUpdate(2),
+              disabled: false,
+            },
+            {
+              label: menuLabels.delete,
+              handler: () => {
+                setAnchorEl(null)
+                if (batchMode) {
+                  if (onSelectionChange) {
+                    onSelectionChange(id)
+                  }
+                } else {
+                  setConfirmOpen(true)
+                }
+              },
+              disabled: false,
+            },
+          ]
+        : [
+            {
+              label: menuLabels.select,
+              handler: onForceSelect,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editInfo,
+              handler: onEditInfo,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editFile,
+              handler: onEditFile,
+              disabled: false,
+            },
+            {
+              label: menuLabels.editRules,
+              handler: onEditRules,
+              disabled: !option?.rules,
+            },
+            {
+              label: menuLabels.editProxies,
+              handler: onEditProxies,
+              disabled: !option?.proxies,
+            },
+            {
+              label: menuLabels.editGroups,
+              handler: onEditGroups,
+              disabled: !option?.groups,
+            },
+            {
+              label: menuLabels.extendConfig,
+              handler: onEditMerge,
+              disabled: !option?.merge,
+            },
+            {
+              label: menuLabels.extendScript,
+              handler: onEditScript,
+              disabled: !option?.script,
+            },
+            {
+              label: menuLabels.openFile,
+              handler: onOpenFile,
+              disabled: false,
+            },
+            {
+              label: menuLabels.delete,
+              handler: () => {
+                setAnchorEl(null)
+                if (batchMode) {
+                  if (onSelectionChange) {
+                    onSelectionChange(id)
+                  }
+                } else {
+                  setConfirmOpen(true)
+                }
+              },
+              disabled: false,
+            },
+          ]
 
   const boxStyle = {
     height: 26,
@@ -573,90 +597,64 @@ export const ProfileItem = (props: Props) => {
     justifyContent: 'space-between',
   }
 
-  // 监听自动更新事件
-  useEffect(() => {
-    const handleUpdateStarted = (event: Event) => {
-      const customEvent = event as CustomEvent<{ uid?: string }>
-      if (customEvent.detail?.uid === itemData.uid) {
-        setLoadingCache((cache) => ({ ...cache, [itemData.uid]: true }))
-      }
-    }
-
-    const handleUpdateCompleted = (event: Event) => {
-      const customEvent = event as CustomEvent<{ uid?: string }>
-      if (customEvent.detail?.uid === itemData.uid) {
-        setLoadingCache((cache) => ({ ...cache, [itemData.uid]: false }))
-        // 刷新 profile 数据以获取最新的 updated 时间戳
-        void mutateProfiles()
-        // 更新完成后刷新显示
-        if (showNextUpdate) {
-          fetchNextUpdateTime()
-        }
-      }
-    }
-
-    // 注册事件监听
-    window.addEventListener('profile-update-started', handleUpdateStarted)
-    window.addEventListener('profile-update-completed', handleUpdateCompleted)
-
-    return () => {
-      // 清理事件监听
-      window.removeEventListener('profile-update-started', handleUpdateStarted)
-      window.removeEventListener(
-        'profile-update-completed',
-        handleUpdateCompleted,
-      )
-    }
-  }, [
-    fetchNextUpdateTime,
-    itemData.uid,
-    mutateProfiles,
-    setLoadingCache,
-    showNextUpdate,
-  ])
-
   const handleSaveProfileDocument = useLockFn(async () => {
     const currentValue = profileDocument.value
-    await saveProfileFile(uid, currentValue)
-    onSave?.(profileDocument.savedValue, currentValue)
+    const result = await mutate(() => saveProfileFile(uid!, currentValue), {
+      id: `save-profile-file:${uid}`,
+      errorNotice: false,
+    })
+    if (!(result.ok && result.value === true)) {
+      await profileDocument.reload()
+      return
+    }
+    onSave?.(id, profileDocument.savedValue, currentValue)
     profileDocument.markSaved(currentValue)
   })
 
   const handleSaveMergeDocument = useLockFn(async () => {
     const mergeUid = option?.merge ?? ''
     const currentValue = mergeDocument.value
-    await saveProfileFile(mergeUid, currentValue)
-    onSave?.(mergeDocument.savedValue, currentValue)
+    const result = await mutate(() => saveProfileFile(mergeUid, currentValue), {
+      id: `save-profile-file:${mergeUid}`,
+      errorNotice: false,
+    })
+    if (!(result.ok && result.value === true)) {
+      await mergeDocument.reload()
+      return
+    }
+    onSave?.(id, mergeDocument.savedValue, currentValue)
     mergeDocument.markSaved(currentValue)
   })
 
   const handleSaveScriptDocument = useLockFn(async () => {
     const scriptUid = option?.script ?? ''
     const currentValue = scriptDocument.value
-    await saveProfileFile(scriptUid, currentValue)
-    onSave?.(scriptDocument.savedValue, currentValue)
+    const result = await mutate(
+      () => saveProfileFile(scriptUid, currentValue),
+      {
+        id: `save-profile-file:${scriptUid}`,
+        errorNotice: false,
+      },
+    )
+    if (!(result.ok && result.value === true)) {
+      await scriptDocument.reload()
+      return
+    }
+    onSave?.(id, scriptDocument.savedValue, currentValue)
     scriptDocument.markSaved(currentValue)
   })
 
   return (
-    <Box
-      sx={{
-        position: 'relative',
-        transform: CSS.Transform.toString(transform),
-        transition,
-        zIndex: isDragging ? 'calc(infinity)' : undefined,
-      }}
-    >
+    <Box ref={setElement} sx={{ position: 'relative', borderRadius: '8px' }}>
       <ProfileBox
         aria-selected={selected}
         onClick={(e) => {
-          // 如果正在激活中，阻止重复点击
           if (activating) {
             e.preventDefault()
             e.stopPropagation()
             return
           }
-          onSelect(false)
+          onSelect(id, false)
         }}
         onContextMenu={(event) => {
           const { clientX, clientY } = event
@@ -672,10 +670,8 @@ export const ProfileItem = (props: Props) => {
               display: 'flex',
               justifyContent: 'center',
               alignItems: 'center',
-              top: 10,
-              left: 10,
-              right: 10,
-              bottom: 2,
+              inset: 0,
+              borderRadius: 'inherit',
               zIndex: 10,
               backdropFilter: 'blur(2px)',
               backgroundColor: 'rgba(0, 0, 0, 0.1)',
@@ -690,7 +686,7 @@ export const ProfileItem = (props: Props) => {
             />
           </Box>
         )}
-        <Box position="relative">
+        <Box sx={{ position: 'relative' }}>
           <Box sx={{ display: 'flex', justifyContent: 'start' }}>
             {batchMode && (
               <IconButton
@@ -699,7 +695,7 @@ export const ProfileItem = (props: Props) => {
                 onClick={(e) => {
                   e.stopPropagation()
                   if (onSelectionChange) {
-                    onSelectionChange()
+                    onSelectionChange(id)
                   }
                 }}
               >
@@ -711,14 +707,12 @@ export const ProfileItem = (props: Props) => {
               </IconButton>
             )}
             <Box
-              ref={setNodeRef}
+              ref={handleRef}
               sx={{
                 display: 'flex',
                 margin: 'auto 0',
                 ...(batchMode && { marginLeft: '-4px' }),
               }}
-              {...attributes}
-              {...listeners}
             >
               <DragIndicatorRounded
                 sx={[
@@ -731,18 +725,21 @@ export const ProfileItem = (props: Props) => {
             </Box>
 
             <Typography
-              width={batchMode ? 'calc(100% - 56px)' : 'calc(100% - 36px)'}
-              sx={{ fontSize: '18px', fontWeight: '600', lineHeight: '26px' }}
+              sx={{
+                width: batchMode ? 'calc(100% - 56px)' : 'calc(100% - 36px)',
+                fontSize: '18px',
+                fontWeight: '600',
+                lineHeight: '26px',
+              }}
               variant="h6"
               component="h2"
               noWrap
-              title={name}
+              title={name!}
             >
               {name}
             </Typography>
           </Box>
 
-          {/* only if has url can it be updated */}
           {hasUrl && (
             <IconButton
               title={t('shared.actions.refresh')}
@@ -758,7 +755,6 @@ export const ProfileItem = (props: Props) => {
               disabled={loading}
               onClick={(e) => {
                 e.stopPropagation()
-                // 如果正在激活或加载中，阻止更新操作
                 if (activating || loading) {
                   return
                 }
@@ -769,7 +765,6 @@ export const ProfileItem = (props: Props) => {
             </IconButton>
           )}
         </Box>
-        {/* the second line show url's info or description */}
         <Box sx={boxStyle}>
           {
             <>
@@ -802,14 +797,14 @@ export const ProfileItem = (props: Props) => {
                   <Typography
                     noWrap
                     component="span"
-                    fontSize={14}
-                    textAlign="right"
                     title={
                       showNextUpdate
                         ? t('profiles.components.profileItem.tooltips.showLast')
-                        : `${t('shared.labels.updateTime')}: ${parseExpire(updated)}\n${t('profiles.components.profileItem.tooltips.showNext')}`
+                        : `${t('shared.labels.updateTime')}: ${parseExpire(updated!)}\n${t('profiles.components.profileItem.tooltips.showNext')}`
                     }
                     sx={{
+                      fontSize: 14,
+                      textAlign: 'right',
                       cursor: 'pointer',
                       display: 'inline-block',
                       borderBottom: '1px dashed transparent',
@@ -823,8 +818,8 @@ export const ProfileItem = (props: Props) => {
                   >
                     {showNextUpdate
                       ? nextUpdateTime
-                      : updated > 0
-                        ? dayjs(updated * 1000).fromNow()
+                      : updated! > 0
+                        ? dayjs(updated! * 1000).fromNow()
                         : ''}
                   </Typography>
                 </Box>
@@ -832,7 +827,6 @@ export const ProfileItem = (props: Props) => {
             </>
           }
         </Box>
-        {/* the third line show extra info or last updated time */}
         {hasExtra ? (
           <Box sx={{ ...boxStyle, fontSize: 14 }}>
             <span title={t('shared.labels.usedTotal')}>
@@ -843,7 +837,7 @@ export const ProfileItem = (props: Props) => {
         ) : (
           <Box sx={{ ...boxStyle, fontSize: 12, justifyContent: 'flex-end' }}>
             <span title={t('shared.labels.updateTime')}>
-              {parseExpire(updated)}
+              {parseExpire(updated!)}
             </span>
           </Box>
         )}
@@ -861,13 +855,13 @@ export const ProfileItem = (props: Props) => {
         anchorPosition={position}
         anchorReference="anchorPosition"
         transitionDuration={225}
-        MenuListProps={{ sx: { py: 0.5 } }}
+        slotProps={{ list: { sx: { py: 0.5 } } }}
         onContextMenu={(e) => {
           setAnchorEl(null)
           e.preventDefault()
         }}
       >
-        {(hasUrl ? urlModeMenu : fileModeMenu).map((item) => (
+        {menuItems.map((item) => (
           <MenuItem
             key={item.label}
             onClick={item.handler}
@@ -908,19 +902,19 @@ export const ProfileItem = (props: Props) => {
         <RulesEditorViewer
           groupsUid={option?.groups ?? ''}
           mergeUid={option?.merge ?? ''}
-          profileUid={uid}
+          profileUid={uid!}
           property={option?.rules ?? ''}
           open={true}
-          onSave={onSave}
+          onSave={(prev, curr) => onSave?.(id, prev, curr)}
           onClose={() => setRulesOpen(false)}
         />
       )}
       {proxiesOpen && (
         <ProxiesEditorViewer
-          profileUid={uid}
+          profileUid={uid!}
           property={option?.proxies ?? ''}
           open={true}
-          onSave={onSave}
+          onSave={(prev, curr) => onSave?.(id, prev, curr)}
           onClose={() => setProxiesOpen(false)}
         />
       )}
@@ -928,10 +922,10 @@ export const ProfileItem = (props: Props) => {
         <GroupsEditorViewer
           mergeUid={option?.merge ?? ''}
           proxiesUid={option?.proxies ?? ''}
-          profileUid={uid}
+          profileUid={uid!}
           property={option?.groups ?? ''}
           open={true}
-          onSave={onSave}
+          onSave={(prev, curr) => onSave?.(id, prev, curr)}
           onClose={() => {
             setGroupsOpen(false)
           }}
@@ -940,6 +934,8 @@ export const ProfileItem = (props: Props) => {
       {mergeOpen && (
         <EditorViewer
           open={true}
+          title={t('profiles.components.menu.extendConfig')}
+          description={<EnhanceHint stage="profileMerge" />}
           value={mergeDocument.value}
           language="yaml"
           path={`merge:${option?.merge ?? ''}.yaml`}
@@ -953,6 +949,8 @@ export const ProfileItem = (props: Props) => {
       {scriptOpen && (
         <EditorViewer
           open={true}
+          title={t('profiles.components.menu.extendScript')}
+          description={<EnhanceHint stage="profileScript" />}
           value={scriptDocument.value}
           language="javascript"
           path={`script:${option?.script ?? ''}.js`}
@@ -964,25 +962,39 @@ export const ProfileItem = (props: Props) => {
         />
       )}
 
-      <ConfirmViewer
+      <BaseDialog
         title={t('profiles.modals.confirmDelete.title')}
-        message={t('profiles.modals.confirmDelete.message')}
         open={confirmOpen}
+        okBtn={t('shared.actions.confirm')}
+        cancelBtn={t('shared.actions.cancel')}
+        contentSx={{ width: { xs: 320, sm: 420 }, userSelect: 'text' }}
+        onCancel={() => setConfirmOpen(false)}
         onClose={() => setConfirmOpen(false)}
-        onConfirm={() => {
-          onDelete()
+        onOk={() => {
+          onDelete(id)
           setConfirmOpen(false)
         }}
-      />
+      >
+        <Typography variant="body2" sx={{ wordBreak: 'break-word' }}>
+          {t('profiles.modals.confirmDelete.message')}
+        </Typography>
+      </BaseDialog>
+      {qrOpen && itemData.url && (
+        <QrViewer
+          open={true}
+          value={`${itemData.url}${itemData.url.includes('?') ? '&' : '?'}name=${encodeURIComponent(name!)}`}
+          onClose={() => setQrOpen(false)}
+        />
+      )}
     </Box>
   )
 }
 
+export const ProfileItem = memo(ProfileItemBase)
+
 function parseUrl(url?: string) {
   if (!url) return ''
-  const regex = /https?:\/\/(.+?)\//
-  const result = url.match(regex)
-  return result ? result[1] : 'local file'
+  return isValidUrl(url) ? new URL(url).host : 'local file'
 }
 
 function parseExpire(expire?: number) {

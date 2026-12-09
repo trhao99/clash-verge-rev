@@ -1,5 +1,5 @@
 import { Box, Typography, alpha, useTheme } from '@mui/material'
-import React, { forwardRef, ReactNode } from 'react'
+import { forwardRef, ReactNode } from 'react'
 
 // 自定义卡片组件接口
 interface EnhancedCardProps {
@@ -90,9 +90,11 @@ export const EnhancedCard = forwardRef<HTMLElement, EnhancedCardProps>(
               {typeof title === 'string' ? (
                 <Typography
                   variant="h6"
-                  fontWeight="medium"
-                  fontSize={18}
-                  sx={titleTruncateStyle}
+                  sx={{
+                    ...titleTruncateStyle,
+                    fontWeight: 'medium',
+                    fontSize: 18,
+                  }}
                   title={title}
                 >
                   {title}
